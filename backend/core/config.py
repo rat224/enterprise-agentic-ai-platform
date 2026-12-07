@@ -1,10 +1,16 @@
+
 """Application configuration using Pydantic Settings."""
+
 from functools import lru_cache
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        extra="ignore",
+        case_sensitive=False
+    )
 
     # App
     app_name: str = "Enterprise Agentic AI Platform"
@@ -32,9 +38,19 @@ class Settings(BaseSettings):
     # Qdrant
     qdrant_host: str = "localhost"
     qdrant_port: int = 6333
+    qdrant_api_key: str = ""
     qdrant_collection: str = "enterprise_knowledge"
 
-    # Auth
+    @property
+    def qdrant_url(self) -> str:
+        host = self.qdrant_host.rstrip("/")
+
+        if host.startswith(("http://", "https://")):
+            return host
+
+        return f"http://{host}:{self.qdrant_port}"
+
+    # Authentication
     secret_key: str
     algorithm: str = "HS256"
     access_token_expire_minutes: int = 30
@@ -43,6 +59,13 @@ class Settings(BaseSettings):
     postgres_mcp_port: int = 8001
     document_mcp_port: int = 8002
     notification_mcp_port: int = 8003
+
+    postgres_mcp_url: str = ""
+    document_mcp_url: str = ""
+    notification_mcp_url: str = ""
+
+    # Frontend CORS
+    cors_origins: str = "http://localhost:3000"
 
     # External integrations
     github_token: str = ""
