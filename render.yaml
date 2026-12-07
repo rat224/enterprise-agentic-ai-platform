@@ -1,0 +1,96 @@
+# Render Blueprint for rat224/enterprise-agentic-ai-platform
+# Deploy from the repository root. All services should use the same Render region.
+# Qdrant is hosted separately on Qdrant Cloud.
+
+services:
+  # Public Next.js frontend
+  - type: web
+    name: enterprise-agentic-frontend
+    runtime: node
+    plan: starter
+    region: oregon
+    rootDir: frontend
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NEXT_PUBLIC_API_URL
+        sync: false
+      - key: NEXT_PUBLIC_WS_URL
+        sync: false
+
+  # Public FastAPI API (REST + WebSocket)
+  - type: web
+    name: enterprise-agentic-backend
+    runtime: docker
+    plan: starter
+    region: oregon
+    dockerfilePath: ./infra/docker/backend.Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/v1/health/live
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: LOG_LEVEL
+        value: INFO
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: SECRET_KEY
+        generateValue: true
+      - key: DATABASE_URL
+        fromDatabase:
+          name: enterprise-agentic-postgres
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: enterprise-agentic-redis
+          property: connectionString
+      - key: QDRANT_HOST
+        sync: false
+      - key: QDRANT_PORT
+        value: "6333"
+      - key: QDRANT_API_KEY
+        sync: false
+      - key: QDRANT_COLLECTION
+        value: enterprise_knowledge
+      - key: CORS_ORIGINS
+        sync: false
+      - key: POSTGRES_MCP_URL
+        value: http://enterprise-agentic-postgres-mcp:8001
+      - key: DOCUMENT_MCP_URL
+        value: http://enterprise-agentic-document-mcp:8002
+      - key: NOTIFICATION_MCP_URL
+        value: http://enterprise-agentic-notification-mcp:8003
+      - key: LANGSMITH_API_KEY
+        sync: false
+      - key: LANGSMITH_PROJECT
+        value: enterprise-agentic-ai
+      - key: SLACK_BOT_TOKEN
+        sync: false
+      - key: AWS_ACCESS_KEY_ID
+        sync: false
+      - key: AWS_SECRET_ACCESS_KEY
+        sync: false
+      - key: AWS_REGION
+        value: ap-south-1
+      - key: S3_BUCKET
+        sync: false
+
+  # Private MCP services: not exposed publicly
+  - type: pserv
+    name: enterprise-agentic-postgres-mcp
+    runtime: docker
+    plan: starter
+    region: oregon
+    dockerfilePath: ./infra/docker/backend.Dockerfile
+    dockerContext: .
+    dockerCommand: python -m backend.mcp_servers.postgres_mcp.server
+    envVars: &mcp-common
+      - key: ENVIRONMENT
+        value: production
+      - key: LOG_LEVEL
+        value: INFO
