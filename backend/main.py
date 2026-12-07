@@ -1,16 +1,17 @@
+
 """
 Enterprise Agentic AI Platform — FastAPI Application Entry Point.
 Streaming WebSocket + REST endpoints for multi-agent interactions.
 """
+
 import logging
 import uuid
 from contextlib import asynccontextmanager
-from typing import AsyncGenerator
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Depends, HTTPException, status
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from backend.core.config import settings
 from backend.core.database import engine, Base
@@ -19,22 +20,34 @@ from backend.agents.state import AgentState
 from backend.observability.tracing import setup_tracing
 from backend.api.routes import agent, health, documents
 
-logging.basicConfig(level=getattr(logging, settings.log_level))
+
+logging.basicConfig(
+    level=getattr(logging, settings.log_level.upper(), logging.INFO)
+)
+
 logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """App startup and shutdown events."""
-    logger.info("🚀 Starting Enterprise Agentic AI Platform")
+    """Application startup and shutdown."""
+
+    logger.info("Starting Enterprise Agentic AI Platform")
+
     setup_tracing()
+
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+
     app.state.agent_graph = build_graph()
-    logger.info("✅ Agent graph compiled with LangGraph")
-    yield
-    logger.info("🛑 Shutting down")
-    await engine.dispose()
+
+    logger.info("Agent graph compiled successfully")
+
+    try:
+        yield
+    finally:
+        logger.info("Shutting down application")
+        await engine.dispose()
 
 
 app = FastAPI(
@@ -45,27 +58,53 @@ app = FastAPI(
     docs_url="/docs" if settings.environment != "production" else None,
 )
 
-# Middleware
+
+# CORS configuration
+allowed_origins = [
+    origin.strip()
+    for origin in settings.cors_origins.split(",")
+    if origin.strip()
+]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000", "https://yourdomain.com"],
+    allow_origins=allowed_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
-app.add_middleware(GZipMiddleware, minimum_size=1000)
 
-# Routers
-app.include_router(health.router, prefix="/api/v1", tags=["health"])
-app.include_router(agent.router, prefix="/api/v1/agent", tags=["agent"])
-app.include_router(documents.router, prefix="/api/v1/documents", tags=["documents"])
+app.add_middleware(
+    GZipMiddleware,
+    minimum_size=1000,
+)
+
+
+# API routers
+app.include_router(
+    health.router,
+    prefix="/api/v1",
+    tags=["health"],
+)
+
+app.include_router(
+    agent.router,
+    prefix="/api/v1/agent",
+    tags=["agent"],
+)
+
+app.include_router(
+    documents.router,
+    prefix="/api/v1/documents",
+    tags=["documents"],
+)
 
 
 class AgentRequest(BaseModel):
     task: str
     user_id: str = "anonymous"
     thread_id: str | None = None
-    metadata: dict = {}
+    metadata: dict = Field(default_factory=dict)
 
 
 class AgentResponse(BaseModel):
@@ -76,10 +115,15 @@ class AgentResponse(BaseModel):
     tool_results: list[dict]
 
 
-@app.post("/api/v1/agent/invoke", response_model=AgentResponse)
+@app.post(
+    "/api/v1/agent/invoke",
+    response_model=AgentResponse,
+)
 async def invoke_agent(request: AgentRequest):
-    """Synchronous agent invocation — waits for complete response."""
+    """Invoke the agent and wait for its response."""
+
     thread_id = request.thread_id or str(uuid.uuid4())
+
     graph = app.state.agent_graph
 
     initial_state = AgentState(
@@ -89,8 +133,16 @@ async def invoke_agent(request: AgentRequest):
         metadata=request.metadata,
     )
 
-    config = {"configurable": {"thread_id": thread_id}}
-    final_state = await graph.ainvoke(initial_state.model_dump(), config=config)
+    config = {
+        "configurable": {
+            "thread_id": thread_id,
+        }
+    }
+
+    final_state = await graph.ainvoke(
+        initial_state.model_dump(),
+        config=config,
+    )
 
     return AgentResponse(
         thread_id=thread_id,
@@ -102,42 +154,82 @@ async def invoke_agent(request: AgentRequest):
 
 
 @app.websocket("/ws/agent/{thread_id}")
-async def agent_websocket(websocket: WebSocket, thread_id: str):
-    """Real-time streaming agent via WebSocket. Streams each agent step."""
+async def agent_websocket(
+    websocket: WebSocket,
+    thread_id: str,
+):
+    """Stream agent execution updates over WebSocket."""
+
     await websocket.accept()
+
     graph = app.state.agent_graph
 
     try:
         while True:
+
             data = await websocket.receive_json()
+
             task = data.get("task", "")
             user_id = data.get("user_id", "anonymous")
 
-            initial_state = AgentState(task=task, user_id=user_id)
-            config = {"configurable": {"thread_id": thread_id}}
+            if not task.strip():
+                await websocket.send_json({
+                    "type": "error",
+                    "message": "Task cannot be empty",
+                })
+                continue
 
-            # Stream each node's output
+            initial_state = AgentState(
+                task=task,
+                user_id=user_id,
+            )
+
+            config = {
+                "configurable": {
+                    "thread_id": thread_id,
+                }
+            }
+
             async for chunk in graph.astream(
                 initial_state.model_dump(),
                 config=config,
                 stream_mode="updates",
             ):
+
                 for node_name, node_output in chunk.items():
+
                     await websocket.send_json({
                         "type": "node_update",
                         "node": node_name,
                         "data": {
-                            "final_answer": node_output.get("final_answer", ""),
+                            "final_answer": node_output.get(
+                                "final_answer", ""
+                            ),
                             "plan": node_output.get("plan", []),
-                            "confidence": node_output.get("confidence_score", 0),
+                            "confidence": node_output.get(
+                                "confidence_score", 0
+                            ),
                         },
                     })
 
-            await websocket.send_json({"type": "done"})
+            await websocket.send_json({
+                "type": "done",
+            })
 
     except WebSocketDisconnect:
-        logger.info(f"WebSocket disconnected: {thread_id}")
-    except Exception as e:
-        logger.error(f"WebSocket error: {e}")
-        await websocket.send_json({"type": "error", "message": str(e)})
-        await websocket.close()
+        logger.info(
+            "WebSocket disconnected: %s",
+            thread_id,
+        )
+
+    except Exception:
+        logger.exception("WebSocket error: %s", thread_id)
+
+        try:
+            await websocket.send_json({
+                "type": "error",
+                "message": "An internal server error occurred",
+            })
+            await websocket.close(code=1011)
+        except Exception:
+            pass
