@@ -1,3 +1,4 @@
+
 {
   "name": "enterprise-agentic-ai-platform-frontend",
   "version": "0.1.0",
@@ -13,7 +14,9 @@
     "react": "^18",
     "react-dom": "^18",
     "react-markdown": "^9.0.1",
-    "zustand": "^4.5.2"
+    "zustand": "^4.5.2",
+    "lucide-react": "^0.468.0",
+    "remark-gfm": "^4.0.1"
   },
   "devDependencies": {
     "@types/node": "^20",
